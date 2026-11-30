@@ -1360,9 +1360,9 @@ ${teacher ? '\\teachertrue' : '\\teacherfalse'}
         const why = String(info.reason || '');
         let msg = '';
         if (res.status === 429 && !info.upstream && info.error) msg = info.error;
-        else if (info.upstream === 503 || /UNAVAILABLE|high demand|overloaded/i.test(why)) msg = 'Gemini’s free models are busy right now. Wait a minute and try again.';
-        else if (/RESOURCE_EXHAUSTED|quota/i.test(why) && /per.?day|PerDay|daily/i.test(why)) msg = 'Today’s free quota is used up. It resets at 1:30 PM India time (midnight Pacific).';
-        else if (/RESOURCE_EXHAUSTED|quota/i.test(why)) msg = 'Too much was sent in one minute for the free tier. Wait a minute, or try a shorter file or length.';
+        else if (info.upstream === 503 || /UNAVAILABLE|high demand|overloaded/i.test(why)) msg = 'The AI models are busy right now. Wait a minute and try again.';
+        else if (/RESOURCE_EXHAUSTED|quota/i.test(why) && /per.?day|PerDay|daily/i.test(why)) msg = 'Today’s usage limit is used up. Try again tomorrow.';
+        else if (/RESOURCE_EXHAUSTED|quota|rate.?limit|capacity/i.test(why)) msg = 'Too many requests in one minute. Wait a minute, or try a shorter file or length.';
         const err = fail(map[res.status] || 'upstream_error'); err.msg = msg; throw err;
       }
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
@@ -1402,7 +1402,7 @@ ${teacher ? '\\teachertrue' : '\\teacherfalse'}
   setBusy(false);
   (async () => {
     let s, d;
-    if (ON_WEB) { s = webSample(); d = webDownloads; const mf = $('model-lbl') && $('model-lbl').closest('.field'); if (mf) mf.hidden = true; $('notice').textContent = 'Free beta, powered by Google Gemini. Google may use what you upload to improve its models, so leave out anything private. A long worksheet takes a minute or two.'; }
+    if (ON_WEB) { s = webSample(); d = webDownloads; const mf = $('model-lbl') && $('model-lbl').closest('.field'); if (mf) mf.hidden = true; $('notice').textContent = 'Free beta. Please leave out anything private from what you upload. A long worksheet takes a minute or two.'; }
     else [s, d] = await Promise.all([window.claude.use('sample'), window.claude.use('downloads')]);
     sample = s; downloads = d;
     if (!sample) await explainNoClaude();

@@ -2,12 +2,16 @@
 // Keeps the API key on the server, fixes the model and token budget, and streams the reply back
 // in one simple event format the page understands, whichever provider is behind it.
 //
-// PROVIDER=gemini (default, free tier) needs GEMINI_API_KEY.
-// PROVIDER=anthropic needs ANTHROPIC_API_KEY.
+// PROVIDER is a comma-separated order to try, e.g. "mistral,gemini": if the first one is busy,
+// out of quota or down, the next one answers. Each needs its own key:
+//   mistral   -> MISTRAL_API_KEY   (paid, uses Mistral API credits)
+//   gemini    -> GEMINI_API_KEY    (free tier)
+//   anthropic -> ANTHROPIC_API_KEY (paid)
 
-const PROVIDER = (process.env.PROVIDER || 'gemini').toLowerCase();
+const PROVIDERS = (process.env.PROVIDER || 'gemini').toLowerCase().split(',').map((p) => p.trim()).filter(Boolean);
 const MODELS = {
-  gemini: { default: process.env.SLATE_MODEL || 'gemini-3.8-flash', complex: process.env.SLATE_MODEL_COMPLEX || process.env.SLATE_MODEL || 'gemini-3.8-flash' },
+  mistral: { default: process.env.MISTRAL_MODEL || 'mistral-medium-latest', complex: process.env.MISTRAL_MODEL_COMPLEX || process.env.MISTRAL_MODEL || 'mistral-medium-latest' },
+  gemini: { default: process.env.GEMINI_MODEL || process.env.SLATE_MODEL || 'gemini-3.8-flash', complex: process.env.GEMINI_MODEL || process.env.SLATE_MODEL || 'gemini-3.8-flash' },
   anthropic: { default: process.env.SLATE_MODEL || 'claude-sonnet-5-5', complex: process.env.SLATE_MODEL_COMPLEX || 'claude-opus-5-5' },
 };
 const GEMINI_FALLBACKS = (process.env.SLATE_FALLBACK_MODELS || 'gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
@@ -125,6 +129,59 @@ async function callGemini({ prompt, images, tier }) {
   return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-slate-model': used } });
 }
 
+async function callMistral({ prompt, images, tier }) {
+  const key = process.env.MISTRAL_API_KEY;
+  if (!key) return json(500, { error: 'Server is missing MISTRAL_API_KEY.' });
+  const model = tier === 'complex' ? MODELS.mistral.complex : MODELS.mistral.default;
+  const send = (withImages) => {
+    const content = withImages ? images.map((im) => ({ type: 'image_url', image_url: `data:${im.type};base64,${im.data}` })) : [];
+    content.push({ type: 'text', text: prompt });
+    return fetch('https://api.mistral.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, accept: 'text/event-stream' },
+      body: JSON.stringify({ model, stream: true, max_tokens: MAX_TOKENS, temperature: 0.7, messages: [{ role: 'user', content }] }),
+    });
+  };
+  let upstream = await send(images.length > 0);
+  if (upstream.status === 400 && images.length) {
+    // The model may not take images; try again with the text alone rather than failing.
+    console.error('Mistral rejected the request with images; retrying text-only');
+    upstream = await send(false);
+  }
+  if (!upstream.ok || !upstream.body) {
+    const detail = await upstream.text().catch(() => '');
+    console.error('Mistral error', model, upstream.status, detail.slice(0, 800));
+    let reason = '';
+    try { const e = JSON.parse(detail); reason = [model, e.type || (e.error && e.error.type), e.message || (e.error && e.error.message)].filter(Boolean).join(': ').slice(0, 300); } catch { reason = model + ': ' + upstream.status; }
+    return json(upstreamStatus(upstream.status), { error: 'The model could not be reached.', upstream: upstream.status, reason });
+  }
+  console.log('Mistral model used:', model);
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      let truncated = false;
+      try {
+        await readSSE(upstream.body, (ev) => {
+          if (ev.error || ev.object === 'error') { controller.enqueue(sse({ type: 'error', error: { type: 'api_error' } })); return; }
+          const ch = ev.choices && ev.choices[0];
+          if (!ch) return;
+          const c = ch.delta && ch.delta.content;
+          if (typeof c === 'string' && c) controller.enqueue(textEvent(c));
+          else if (Array.isArray(c)) for (const part of c) if (part && part.type === 'text' && part.text) controller.enqueue(textEvent(part.text)); // skips "thinking" parts
+          if (ch.finish_reason === 'length') truncated = true;
+        });
+        if (truncated) controller.enqueue(sse({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }));
+        controller.enqueue(sse({ type: 'message_stop' }));
+      } catch (e) {
+        console.error('Mistral stream error', e);
+        controller.enqueue(sse({ type: 'error', error: { type: 'api_error' } }));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-slate-model': model } });
+}
+
 async function callAnthropic({ prompt, images, tier }) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return json(500, { error: 'Server is missing ANTHROPIC_API_KEY.' });
@@ -168,10 +225,20 @@ export async function POST(request) {
     .filter((im) => im && IMAGE_TYPES.includes(im.type) && typeof im.data === 'string');
   const tier = body.tier === 'complex' ? 'complex' : 'default';
 
-  try {
-    return PROVIDER === 'anthropic' ? await callAnthropic({ prompt, images, tier }) : await callGemini({ prompt, images, tier });
-  } catch (e) {
-    console.error('Proxy failure', e);
-    return json(502, { error: 'The model could not be reached.' });
+  const CALL = { mistral: callMistral, gemini: callGemini, anthropic: callAnthropic };
+  let last = json(502, { error: 'No model provider is configured.' });
+  for (const name of PROVIDERS) {
+    const call = CALL[name];
+    if (!call) { console.error('Unknown provider in PROVIDER:', name); continue; }
+    try {
+      const res = await call({ prompt, images, tier });
+      if (res.ok) return res;
+      last = res;
+      console.error(`Provider ${name} failed with ${res.status}; trying the next one if there is one`);
+    } catch (e) {
+      console.error('Provider failure', name, e);
+      last = json(502, { error: 'The model could not be reached.' });
+    }
   }
+  return last;
 }
