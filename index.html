@@ -396,7 +396,7 @@ details.more .inner{display:flex;flex-direction:column;gap:13px;margin-top:13px}
           <label><input type="radio" name="len" id="len-m" value="standard" checked>One lecture</label>
           <label><input type="radio" name="len" id="len-l" value="full">Long</label>
         </div>
-        <p class="hint" id="lenHint">About 6–9 pages, 2–3 sections.</p>
+        <p class="hint" id="lenHint">About 7–11 pages, 2–3 sections. Takes 2–4 minutes.</p>
       </div>
 
       <div class="field">
@@ -896,7 +896,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
   PERSIST.forEach((k) => { if (saved[k] != null && $(k)) $(k).value = saved[k]; });
   PERSIST.forEach((k) => $(k).addEventListener('change', () => { const f = ls.get('mis.form', {}); f[k] = $(k).value; ls.set('mis.form', f); }));
 
-  const LEN = { short: 'About 3–4 pages, 1–2 sections.', standard: 'About 6–9 pages, 2–3 sections.', full: 'About 10–14 pages, 3–5 sections. Takes several minutes.' };
+  const LEN = { short: 'About 3–5 pages, 1–2 sections. Takes about a minute.', standard: 'About 7–11 pages, 2–3 sections. Takes 2–4 minutes.', full: 'About 11–14 pages, 3–4 sections. Takes 4–5 minutes.' };
   document.querySelectorAll('input[name="len"]').forEach((r) => r.addEventListener('change', () => { $('lenHint').textContent = LEN[r.value]; }));
 
   // ---------------- files ----------------
@@ -981,7 +981,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     diagrams: 'graph diagrams using the "graph" block where they help',
     game: 'a "Win The Game!" challenge (Objective / Rules / Strategy) at the end of each section'
   };
-  const LEN_SPEC = { short: 'Short: 1–2 sections, roughly 25–40 blocks.', standard: 'One lecture: 2–3 sections, roughly 55–85 blocks.', full: 'Long: 3–5 sections, roughly 90–140 blocks.' };
+  const LEN_SPEC = { short: 'Short: 1–2 sections, roughly 25–40 blocks.', standard: 'One lecture: 2–3 sections, roughly 55–85 blocks.', full: 'Long: 3–4 sections, roughly 90–105 blocks (it must finish within about four minutes of writing).' };
 
   function sourceText() {
     const parts = files.filter((f) => f.kind === 'text').map((f) => `=== ${f.name} ===\n${f.text}`);

@@ -18,6 +18,7 @@ const GEMINI_FALLBACKS = (process.env.SLATE_FALLBACK_MODELS || 'gemini-3.8-flash
 const MAX_TOKENS = parseInt(process.env.SLATE_MAX_TOKENS || '32000', 10);
 const MAX_PROMPT_CHARS = 400_000;
 const MAX_IMAGES = 6;
+const TIME_BUDGET_MS = parseInt(process.env.SLATE_TIME_BUDGET_S || '285', 10) * 1000; // stay inside Vercel's 300 s limit
 const PER_HOUR = parseInt(process.env.SLATE_PER_HOUR || '12', 10);
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
@@ -129,10 +130,11 @@ async function callGemini({ prompt, images, tier }) {
   return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-slate-model': used } });
 }
 
-async function callMistral({ prompt, images, tier }) {
+async function callMistral({ prompt, images, tier, deadline }) {
   const key = process.env.MISTRAL_API_KEY;
   if (!key) return json(500, { error: 'Server is missing MISTRAL_API_KEY.' });
   const model = tier === 'complex' ? MODELS.mistral.complex : MODELS.mistral.default;
+  const ac = new AbortController();
   const send = (withImages) => {
     const content = withImages ? images.map((im) => ({ type: 'image_url', image_url: `data:${im.type};base64,${im.data}` })) : [];
     content.push({ type: 'text', text: prompt });
@@ -140,6 +142,7 @@ async function callMistral({ prompt, images, tier }) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, accept: 'text/event-stream' },
       body: JSON.stringify({ model, stream: true, max_tokens: MAX_TOKENS, temperature: 0.7, messages: [{ role: 'user', content }] }),
+      signal: ac.signal,
     });
   };
   let upstream = await send(images.length > 0);
@@ -159,7 +162,9 @@ async function callMistral({ prompt, images, tier }) {
 
   const stream = new ReadableStream({
     async start(controller) {
-      let truncated = false;
+      let truncated = false, outOfTime = false;
+      // Stop cleanly just before the hosting time limit and keep what was written, instead of being cut off mid-stream.
+      const timer = deadline ? setTimeout(() => { outOfTime = true; ac.abort(); }, Math.max(0, deadline - Date.now())) : null;
       try {
         await readSSE(upstream.body, (ev) => {
           if (ev.error || ev.object === 'error') { controller.enqueue(sse({ type: 'error', error: { type: 'api_error' } })); return; }
@@ -173,9 +178,16 @@ async function callMistral({ prompt, images, tier }) {
         if (truncated) controller.enqueue(sse({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }));
         controller.enqueue(sse({ type: 'message_stop' }));
       } catch (e) {
-        console.error('Mistral stream error', e);
-        controller.enqueue(sse({ type: 'error', error: { type: 'api_error' } }));
+        if (outOfTime) {
+          console.log('Mistral stream stopped at the time budget; sending what was written');
+          controller.enqueue(sse({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }));
+          controller.enqueue(sse({ type: 'message_stop' }));
+        } else {
+          console.error('Mistral stream error', e);
+          controller.enqueue(sse({ type: 'error', error: { type: 'api_error' } }));
+        }
       }
+      if (timer) clearTimeout(timer);
       controller.close();
     },
   });
@@ -207,6 +219,7 @@ async function callAnthropic({ prompt, images, tier }) {
 }
 
 export async function POST(request) {
+  const deadline = Date.now() + TIME_BUDGET_MS;
   const allowed = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const origin = request.headers.get('origin') || '';
   if (allowed.length && !allowed.includes(origin)) return json(403, { error: 'Origin not allowed.' });
@@ -231,7 +244,7 @@ export async function POST(request) {
     const call = CALL[name];
     if (!call) { console.error('Unknown provider in PROVIDER:', name); continue; }
     try {
-      const res = await call({ prompt, images, tier });
+      const res = await call({ prompt, images, tier, deadline });
       if (res.ok) return res;
       last = res;
       console.error(`Provider ${name} failed with ${res.status}; trying the next one if there is one`);
