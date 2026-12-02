@@ -676,15 +676,22 @@ Write blocks in reading order. Close every box_start with box_end and every cols
   }
 
   // ---------------- tree ----------------
-  function buildTree(blocks) {
+  function buildTree(blocks, pending) {
     const root = { t: 'root', kids: [] }; const stack = [root]; let cover = null;
     const kidsOf = (n) => n.t === 'cols' ? n.cols[n.ci] : n.kids;
     for (const b of blocks) {
       const top = stack[stack.length - 1];
       switch (b.t) {
         case 'cover': cover = b; break;
-        case 'box_start': { const n = { t: 'box', kind: b.kind || 'remark', title: b.title, kids: [] }; kidsOf(top).push(n); stack.push(n); break; }
-        case 'box_end': { for (let i = stack.length - 1; i > 0; i--) if (stack[i].t === 'box') { stack.length = i; break; } break; }
+        case 'box_start': {
+          const n = { t: 'box', kind: b.kind || 'remark', title: b.title, kids: [] };
+          // Some models put the box's body on the box_start line itself; keep it as the first block.
+          const body = looseText(b); if (body) n.kids.push({ t: 'text', md: body });
+          const items = [].concat(b.items || b.list || b.points || []).filter((x) => typeof x === 'string' && x.trim());
+          if (items.length) n.kids.push({ t: 'list', items });
+          kidsOf(top).push(n); stack.push(n); break;
+        }
+        case 'box_end': { for (let i = stack.length - 1; i > 0; i--) if (stack[i].t === 'box') { stack[i].closed = true; stack.length = i; break; } break; }
         case 'cols_start': { const n = { t: 'cols', left: b.left, right: b.right, cols: [[], []], ci: 0 }; kidsOf(top).push(n); stack.push(n); break; }
         case 'col_break': { for (let i = stack.length - 1; i > 0; i--) if (stack[i].t === 'cols') { stack.length = i + 1; stack[i].ci = 1; break; } break; }
         case 'cols_end': { for (let i = stack.length - 1; i > 0; i--) if (stack[i].t === 'cols') { stack.length = i; break; } break; }
@@ -692,6 +699,14 @@ Write blocks in reading order. Close every box_start with box_end and every cols
         default: kidsOf(top).push(b);
       }
     }
+    // Never show an empty box: drop any box with nothing in it, except the one still being written.
+    const open = pending ? stack[stack.length - 1] : null;
+    const prune = (arr) => arr.filter((k) => {
+      if (k.t === 'box') { k.kids = prune(k.kids); return k.kids.length > 0 || k === open; }
+      if (k.t === 'cols') k.cols = k.cols.map(prune);
+      return true;
+    });
+    root.kids = prune(root.kids);
     const pages = [[]];
     for (const k of root.kids) { if (k.t === 'pagebreak') { if (pages[pages.length - 1].length) pages.push([]); } else pages[pages.length - 1].push(k); }
     if (!pages[pages.length - 1].length && pages.length > 1) pages.pop();
@@ -874,7 +889,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
 
   function sheetHTML(blocks, opts = {}) {
     secNo = 0; tblNo = 0; figNo = 0;
-    const { cover, pages } = buildTree(blocks);
+    const { cover, pages } = buildTree(blocks, opts.pending);
     const title = cover ? cover.title : 'Worksheet', course = srcOf(cover);
     let h = cover ? coverHTML(cover) : '';
     let n = 0;
