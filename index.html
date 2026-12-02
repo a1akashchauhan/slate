@@ -717,7 +717,10 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     s = s.replace(/\u0001B(\d+)\u0001/g, (_, i) => blankHTML(blanks[+i], mode));
     return s;
   }
+  // Answers written as bare LaTeX (\cap, \frac, ^, _) without $ signs get wrapped so they render as maths.
+  const bareTex = (a) => { a = String(a == null ? '' : a); return !/\$/.test(a) && /\\[a-zA-Z]+|\^|_\{/.test(a) ? '$' + a + '$' : a; };
   function blankHTML(a, mode) {
+    a = bareTex(a);
     const empty = !String(a).trim();
     if (mode === 'cell') return `<span class="cellblank"><span class="ans">${empty ? '&nbsp;' : inl(a)}</span></span>`;
     return `<span class="blank${empty ? ' empty' : ''}"><span class="ans">${empty ? '&nbsp;' : inl(a)}</span></span>`;
@@ -1120,7 +1123,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
       .replace(/"([^"]+)"/g, "``$1''");
     s = s.replace(/\u0001M(\d+)\u0001/g, (_, i) => maths[+i]);
     s = s.replace(/\u0001B(\d+)\u0001/g, (_, i) => {
-      const a = blanks[+i]; const empty = !String(a).trim();
+      const a = bareTex(blanks[+i]); const empty = !String(a).trim();
       if (mode === 'cell') return empty ? '' : `\\cellblank{${tex(a)}}`;
       return empty ? '\\blank{\\hspace{6em}}' : `\\blank{${tex(a)}}`;
     });
