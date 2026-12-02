@@ -135,17 +135,25 @@ async function callMistral({ prompt, images, tier, deadline }) {
   if (!key) return json(500, { error: 'Server is missing MISTRAL_API_KEY.' });
   const model = tier === 'complex' ? MODELS.mistral.complex : MODELS.mistral.default;
   const ac = new AbortController();
+  // Large 4 always reasons before writing and can't turn it off; at its default level that can use up the whole
+  // time limit before any worksheet text appears, so ask for the lightest level it supports.
+  let effort = process.env.MISTRAL_REASONING || (/large/.test(model) ? 'low' : '');
   const send = (withImages) => {
     const content = withImages ? images.map((im) => ({ type: 'image_url', image_url: `data:${im.type};base64,${im.data}` })) : [];
     content.push({ type: 'text', text: prompt });
     return fetch('https://api.mistral.ai/v1/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, accept: 'text/event-stream' },
-      body: JSON.stringify({ model, stream: true, max_tokens: MAX_TOKENS, temperature: 0.7, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model, stream: true, max_tokens: MAX_TOKENS, temperature: 0.7, messages: [{ role: 'user', content }], ...(effort ? { reasoning_effort: effort } : {}) }),
       signal: ac.signal,
     });
   };
   let upstream = await send(images.length > 0);
+  if (upstream.status === 400 && effort) {
+    console.error('Mistral rejected reasoning_effort; retrying without it');
+    effort = '';
+    upstream = await send(images.length > 0);
+  }
   if (upstream.status === 400 && images.length) {
     // The model may not take images; try again with the text alone rather than failing.
     console.error('Mistral rejected the request with images; retrying text-only');
