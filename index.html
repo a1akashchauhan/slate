@@ -307,8 +307,8 @@ details.more .inner{display:flex;flex-direction:column;gap:13px;margin-top:13px}
 .ws .pending-dot { color: var(--p-muted); font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 13px; }
 .ws.pdf { gap: 0; }
 .ws.pdf .page { box-shadow: none; max-width: none; min-height: 0; padding: 0 4px; border-radius: 0; margin: 0; }
-.ws.pdf .page + .page { page-break-before: always; break-before: page; }
-.ws.pdf .cover { min-height: 980px; }
+.ws.pdf .pdfpage { display: flex; flex-direction: column; gap: 12px; width: 760px; background: #fff; padding: 2px 4px 8px; }
+.ws.pdf .pdfcover > .page { height: 100%; min-height: 0; padding: 0; }
 .ws.pdf .pfoot, .ws.pdf .runhead { display: none; }
 .ws.pdf mjx-container[display="true"] { overflow: visible; }
 .ws.pdf .tbl, .ws.pdf pre.code { overflow: visible; }
@@ -529,6 +529,9 @@ STYLE RULES
 - Every cell, step or space the learner must fill is a [[blank]] that contains its correct answer, so the solutions copy is complete. Never leave a fill-in table cell empty.
 - History and attributions must be accurate. If you are not sure who did something, or when, tell it as a scenario ("Imagine...") instead of as history.
 - Section and subsection titles never carry their own numbers; the sheet numbers them.
+- Money is written as "Rs 500" or "500 dollars"; never use the $ sign for money, because $ starts maths.
+- There is no math block type: put a displayed formula in a "text" block as $$...$$. Every box_start is followed by at least one content block before its box_end.
+- In a "derive" block, steps never begin with "="; the sheet adds it. Keep each step to maths or a blank, not sentences.
 
 OUTPUT FORMAT: JSON LINES
 Reply with JSON Lines only: one complete JSON object per line, nothing else (no prose, no code fences, no numbering). Every object has a "t" field. The sheet is the sequence of lines.
@@ -536,7 +539,7 @@ Reply with JSON Lines only: one complete JSON object per line, nothing else (no 
 Text fields use this inline markup:
 - Math: LaTeX inside $...$ (inline) or $$...$$ (display). In JSON every backslash must be doubled: write "$\\frac{1}{1-x}$", "$p \\to q$", "$\\neg p$".
 - **bold**, *italic*, `code`.
-- A blank for the learner to fill: [[answer]] — the answer is hidden on the worksheet and shown in red on the solutions copy. Example: "Before proof, a statement is called a [[conjecture]]; after proof it becomes a [[theorem]]." The answer may contain math: [[$\\frac{1}{1-z}$]]. Never put a blank inside $...$. Use [[]] only for open-ended blanks with no single answer.
+- A blank for the learner to fill: [[answer]] — the answer is hidden on the worksheet and shown in red on the solutions copy. Example: "Before proof, a statement is called a [[conjecture]]; after proof it becomes a [[theorem]]." The answer may contain math: [[$\\frac{1}{1-z}$]]. Never put a blank inside $...$: write $P(S|W) =$ [[$0.71$]], not $P(S|W) = [[0.71]]$. Use [[]] only for open-ended blanks with no single answer.
 - Never write \n or \t inside a string, not even as an escape. Never put a line break inside a string. One paragraph per "text" object; use a "list" block for bullet points.
 
 Block types (exact field names):
@@ -668,6 +671,9 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     const pages = [[]];
     for (const k of root.kids) { if (k.t === 'pagebreak') { if (pages[pages.length - 1].length) pages.push([]); } else pages[pages.length - 1].push(k); }
     if (!pages[pages.length - 1].length && pages.length > 1) pages.pop();
+    for (let i = pages.length - 2; i >= 0; i--) {
+      if (pages[i].length && pages[i].every((k) => k.t === 'quote')) { pages[i + 1].unshift(...pages[i]); pages.splice(i, 1); }
+    }
     return { cover, pages };
   }
 
@@ -678,12 +684,31 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     // Some models write line breaks as a literal backslash-n; LaTeX commands like \neq are kept.
     return String(s == null ? '' : s).replace(/\\n(?=\\n)/g, '\n').replace(/\\n(?![a-z])/g, '\n').replace(/\\t(?![a-z])/g, ' ');
   }
+  // A blank the model put inside $...$ is moved out, so the formula stays valid and the blank still shows.
+  function blanksOutOfMath(s) {
+    return s.replace(/\$\$([\s\S]+?)\$\$|\$((?:\\\$|[^$])+?)\$/g, (m, disp, inline) => {
+      const inner = disp != null ? disp : inline;
+      if (!/\u0001B\d+\u0001/.test(inner)) return m;
+      return inner.split(/(\u0001B\d+\u0001)/).map((part) => /^\u0001B/.test(part) ? part : (part.trim() ? '$' + part + '$' : part)).join('');
+    });
+  }
+  // A $...$ span is maths only if it looks like maths: "$100 ... $500" (money) is left as text.
+  function takeMath(s, maths) {
+    return s.replace(MATH_RE, (m, offset, str) => {
+      if (m[0] === '$' && m[1] !== '$') {
+        const inner = m.slice(1, -1), next = str[offset + m.length] || '';
+        const money = (/^\s|\s$/.test(inner) && !/\\/.test(inner)) || /\d/.test(next) || (/^\d/.test(inner) && /\s[A-Za-z]{3,}\s/.test(inner) && !/[\\^_=]/.test(inner));
+        if (money) return m;
+      }
+      maths.push(m); return '\u0001M' + (maths.length - 1) + '\u0001';
+    });
+  }
   function inl(s, mode) {
     s = clean(s);
     const blanks = [], maths = [];
     s = s.replace(/\[\[([\s\S]*?)\]\]/g, (_, a) => { blanks.push(a); return '\u0001B' + (blanks.length - 1) + '\u0001'; });
-    s = s.replace(MATH_RE, (m) => { maths.push(m); return '\u0001M' + (maths.length - 1) + '\u0001'; });
-    s = esc(s)
+    s = takeMath(blanksOutOfMath(s), maths);
+    s = esc(s).replace(/\$/g, '\\$')
       .replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>')
       .replace(/`([^`]+?)`/g, '<code>$1</code>')
@@ -769,6 +794,13 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     }
   }
 
+  // Derivation steps: drop an "=" the model already wrote; prose steps ("So ...", "But ...") get no "=".
+  function deriveStep(st) {
+    let t = String(st == null ? '' : st).replace(/^\s*(\$\s*)?=\s*/, (m, d) => d ? '$' : '');
+    if (t === '$$') t = '';
+    const prose = /^\s*(but|so|therefore|thus|hence|since|because|now|then|and|which|this|that|we|using|substitute|substituting|by|from|notice|where|giving|cancel|simplify|rearrange)\b/i.test(t);
+    return { t, eq: !prose };
+  }
   function blockHTML(b, pending) {
     switch (b.t) {
       case 'section': return `<h2 class="s-h"><span>${++secNo}</span><span>${inl(String(b.title || '').replace(/^\s*(?:section\s+\d+[.):]?|\d+[.):])\s+/i, ''))}</span></h2>`;
@@ -782,7 +814,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
         return `<div class="tbl">${b.caption ? `<div class="cap">Table ${++tblNo}: <b>${inl(b.caption)}</b></div>` : ''}<table class="fill">${hs.length ? `<thead><tr>${hs.map((h) => `<th>${inl(h)}</th>`).join('')}</tr></thead>` : ''}<tbody>${(b.rows || []).map((r) => `<tr>${(r || []).map((c) => /^\(Try to fill this box\)$/i.test(String(c).trim()) ? `<td class="tryhere">${esc(c)}</td>` : `<td>${inl(c, 'cell')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
       }
       case 'pairs': return `${b.lead ? `<p><b>${inl(b.lead)}</b></p>` : ''}<table class="pairs"><tbody>${(b.rows || []).map((r) => `<tr><td>${inl(r[0])}</td><td class="arr">$\\leftrightarrow$</td><td>${inl(r[1])}</td></tr>`).join('')}</tbody></table>`;
-      case 'derive': return `${b.lead ? `<p>${inl(b.lead)}</p>` : ''}<div class="derive"><span></span><span>${inl(b.start || '')}</span>${(b.steps || []).map((s) => `<span class="eq">$=$</span><span>${inl(s)}</span>`).join('')}</div>`;
+      case 'derive': return `${b.lead ? `<p>${inl(b.lead)}</p>` : ''}<div class="derive"><span></span><span>${inl(b.start || '')}</span>${(b.steps || []).map((s) => { const d = deriveStep(s); return `<span class="eq">${d.eq ? '$=$' : ''}</span><span>${inl(d.t)}</span>`; }).join('')}</div>`;
       case 'code': return `<pre class="code">${(b.lines || String(b.src || '').split('\n')).map(codeLine).join('\n')}</pre>`;
       case 'graph': return `<figure class="graph">${graphSVG(b)}${b.caption ? `<figcaption>Figure ${++figNo}: ${inl(b.caption)}</figcaption>` : ''}</figure>`;
       case 'flow': {
@@ -795,8 +827,14 @@ Write blocks in reading order. Close every box_start with box_end and every cols
         return `<div class="cbox ${k[0]}"><div class="cbox-h">${inl(b.title || k[1])}</div><div class="cbox-b">${b.kids.map((x) => blockHTML(x)).join('')}</div></div>`;
       }
       case 'cols': return `<div class="cols"><div class="col"><div class="col-h">${inl(b.left || '')}</div>${b.cols[0].map((x) => blockHTML(x)).join('')}</div><div class="col"><div class="col-h">${inl(b.right || '')}</div>${b.cols[1].map((x) => blockHTML(x)).join('')}</div></div>`;
-      default: return '';
+      default: { const v = looseText(b); return v ? `<p>${inl(v)}</p>` : ''; }
     }
+  }
+  // Models sometimes invent a block type ("math", "formula", "paragraph"); show its text instead of dropping it.
+  function looseText(b) {
+    const v = [b.md, b.text, b.content, b.tex, b.latex, b.formula, b.equation, b.math, b.value, b.body].find((x) => typeof x === 'string' && x.trim());
+    if (!v) return '';
+    return /^(math|formula|equation|latex|tex|display|displaymath)$/i.test(b.t || '') && !/\$/.test(v) ? '$$' + v + '$$' : v;
   }
 
   const srcOf = (c) => c ? (c.source || c.course || '') : '';
@@ -1074,7 +1112,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
     s = clean(s).replace(/\n+/g, ' ');
     const blanks = [], maths = [];
     s = s.replace(/\[\[([\s\S]*?)\]\]/g, (_, a) => { blanks.push(a); return '\u0001B' + (blanks.length - 1) + '\u0001'; });
-    s = s.replace(MATH_RE, (m) => { maths.push(m); return '\u0001M' + (maths.length - 1) + '\u0001'; });
+    s = takeMath(blanksOutOfMath(s), maths);
     s = texEsc(s)
       .replace(/\*\*([^*]+?)\*\*/g, '\\textbf{$1}')
       .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1\\emph{$2}')
@@ -1147,7 +1185,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
         return t + `\\end{tabular}}\\end{minipage}\\par\\medskip\n`;
       }
       case 'pairs': return `${b.lead ? `\\noindent\\textbf{${tex(b.lead)}}\\par` : ''}\\begin{center}\\begin{tabular}{r c l}\n${(b.rows || []).map((r) => `${tex(r[0])} & $\\leftrightarrow$ & ${tex(r[1])} \\\\[4pt]`).join('\n')}\n\\end{tabular}\\end{center}\n`;
-      case 'derive': return `${b.lead ? `${tex(b.lead)}\\par` : ''}\\begin{center}\\begin{tabular}{r l}\n & ${tex(b.start || '')} \\\\[6pt]\n${(b.steps || []).map((s) => `$=$ & ${tex(s)} \\\\[6pt]`).join('\n')}\n\\end{tabular}\\end{center}\n`;
+      case 'derive': return `${b.lead ? `${tex(b.lead)}\\par` : ''}\\begin{center}\\begin{tabular}{r l}\n & ${tex(b.start || '')} \\\\[6pt]\n${(b.steps || []).map((s) => { const d = deriveStep(s); return `${d.eq ? '$=$' : ''} & ${tex(d.t)} \\\\[6pt]`; }).join('\n')}\n\\end{tabular}\\end{center}\n`;
       case 'code': return `\\begin{tcolorbox}[colback=white,colframe=black,boxrule=0.5pt,arc=1pt]\\ttfamily\\small\n${(b.lines || String(b.src || '').split('\n')).map(texCode).join('\\\\\n')}\n\\end{tcolorbox}\n`;
       case 'graph': return texGraph(b);
       case 'flow': { const items = b.items || [], via = [].concat(b.via || []); return `\\begin{center}${items.map((it, i) => `\\fbox{\\Large ${tex(it)}}${i < items.length - 1 ? ` $\\xrightarrow{\\text{${texEsc(via[i] || via[0] || '')}}}$ ` : ''}`).join('')}\\end{center}\n`; }
@@ -1157,7 +1195,7 @@ Write blocks in reading order. Close every box_start with box_end and every cols
         return `\\begin{tcolorbox}[enhanced,breakable,colback=${k[1]},colframe=${k[0]},coltitle=white,fonttitle=\\bfseries,title={${title}},arc=1.2mm,boxrule=0.8pt${b.kind === 'discovery' ? ',fontupper=\\bfseries' : ''}]\n${b.kids.map(texBlock).join('')}\\end{tcolorbox}\n`;
       }
       case 'cols': return `\\par\\noindent\\begin{minipage}[t]{0.475\\linewidth}\n\\centerline{\\fbox{\\large\\textbf{${tex(b.left || '')}}}}\\medskip\n${b.cols[0].map(texBlock).join('')}\\end{minipage}\\hfill\\vrule\\hfill\\begin{minipage}[t]{0.475\\linewidth}\n\\centerline{\\fbox{\\large\\textbf{${tex(b.right || '')}}}}\\medskip\n${b.cols[1].map(texBlock).join('')}\\end{minipage}\\par\\medskip\n`;
-      default: return '';
+      default: { const v = looseText(b); return v ? `${tex(v)}\\par\\medskip\n` : ''; }
     }
   }
   function toLatex(blocks, teacher) {
@@ -1243,24 +1281,56 @@ ${teacher ? '\\teachertrue' : '\\teacherfalse'}
     save(`${slug(curTitle())}${teacher ? '-with-solutions' : ''}.html`, html);
   }
   async function makePdf(teacher) {
-    await loadScript('h2p', 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js');
+    await loadScript('h2c', 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    await loadScript('jspdf', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    const W = 760, MM_W = 184, MM_H = 269, H = Math.floor(W * MM_H / MM_W);
+    const veil = document.createElement('div');
+    veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(255,255,255,.94);display:grid;place-items:center;font:600 16px var(--f-ui);color:#0B1B33';
+    veil.textContent = 'Making your PDF…';
     const host = document.createElement('div');
-    host.style.cssText = 'position:absolute;left:0;top:0;width:760px;height:0;overflow:hidden;opacity:0;pointer-events:none';
+    host.style.cssText = `position:fixed;left:0;top:0;width:${W}px;z-index:9998;background:#fff`;
     host.innerHTML = `<div class="ws pdf${teacher ? ' teacher' : ''}">${sheetHTML(current.blocks)}</div>`;
-    document.body.appendChild(host);
+    document.body.appendChild(host); document.body.appendChild(veil);
     try {
       if (window.MathJax && MathJax.startup) { await MathJax.startup.promise; await MathJax.typesetPromise([host]); }
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
       prepForPdf(host);
-      const opt = {
-        margin: [14, 13, 14, 13],
-        image: { type: 'jpeg', quality: 0.95 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', scrollX: 0, scrollY: 0 },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        pagebreak: { mode: ['css', 'legacy'], before: '.ws.pdf .page + .page', avoid: ['.cbox', 'table', 'figure', '.prompt', '.derive', 'pre', '.game', 'h2', 'h3', '.qcard', '.pairs', 'li', 'p'] }
-      };
-      return await window.html2pdf().set(opt).from(host.firstElementChild).outputPdf('blob');
-    } finally { host.remove(); }
+      // Pack whole blocks into page-sized boxes, so nothing is ever cut in half; a heading moves on with what follows it.
+      const src = host.firstElementChild;
+      const out = document.createElement('div'); out.className = src.className; host.appendChild(out);
+      const newPage = () => { const pg = document.createElement('div'); pg.className = 'pdfpage'; out.appendChild(pg); return pg; };
+      let hasCover = false;
+      for (const sec of [...src.querySelectorAll(':scope > section.page')]) {
+        if (sec.classList.contains('cover')) { const pg = newPage(); pg.classList.add('pdfcover'); pg.style.height = H + 'px'; pg.appendChild(sec); hasCover = true; continue; }
+        const body = sec.querySelector('.pbody'); if (!body) continue;
+        let pg = newPage();
+        for (const k of [...body.children]) {
+          if (k.classList.contains('pending-dot')) continue;
+          pg.appendChild(k);
+          if (pg.scrollHeight > H && pg.children.length > 1) {
+            pg.removeChild(k);
+            const carry = [];
+            while (pg.children.length > 1 && /^H[2-4]$/.test(pg.lastElementChild.tagName)) carry.unshift(pg.removeChild(pg.lastElementChild));
+            pg = newPage(); carry.forEach((c) => pg.appendChild(c)); pg.appendChild(k);
+          }
+        }
+        if (!pg.children.length) pg.remove();
+      }
+      src.remove();
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+      const pagesEls = [...out.children];
+      for (let i = 0; i < pagesEls.length; i++) {
+        exportStatus.textContent = `Making the PDF… page ${i + 1} of ${pagesEls.length}`;
+        const canvas = await window.html2canvas(pagesEls[i], { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        let w = MM_W, h = canvas.height * MM_W / canvas.width;
+        if (h > MM_H) { w = w * MM_H / h; h = MM_H; }
+        if (i) pdf.addPage();
+        pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 13 + (MM_W - w) / 2, 14, w, h);
+        if (!(hasCover && i === 0)) { pdf.setFontSize(9); pdf.setTextColor(120); pdf.text(String(hasCover ? i : i + 1), 105, 289, { align: 'center' }); }
+      }
+      return pdf.output('blob');
+    } finally { host.remove(); veil.remove(); }
   }
   function prepForPdf(root) {
     // Ruled lines: the PDF renderer can't draw repeating gradients, so use real rules.

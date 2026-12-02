@@ -10,7 +10,7 @@
 
 const PROVIDERS = (process.env.PROVIDER || 'gemini').toLowerCase().split(',').map((p) => p.trim()).filter(Boolean);
 const MODELS = {
-  mistral: { default: process.env.MISTRAL_MODEL || 'mistral-medium-latest', complex: process.env.MISTRAL_MODEL_COMPLEX || process.env.MISTRAL_MODEL || 'mistral-medium-latest' },
+  mistral: { default: process.env.MISTRAL_MODEL || 'mistral-large-latest', complex: process.env.MISTRAL_MODEL_COMPLEX || process.env.MISTRAL_MODEL || 'mistral-large-latest' },
   gemini: { default: process.env.GEMINI_MODEL || process.env.SLATE_MODEL || 'gemini-3.8-flash', complex: process.env.GEMINI_MODEL || process.env.SLATE_MODEL || 'gemini-3.8-flash' },
   anthropic: { default: process.env.SLATE_MODEL || 'claude-sonnet-5-5', complex: process.env.SLATE_MODEL_COMPLEX || 'claude-opus-5-5' },
 };
